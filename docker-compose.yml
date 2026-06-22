@@ -16,10 +16,51 @@ services:
       - nextcloud-config:/var/www/html/config # local nextcloud configuration
       - nextcloud-data:/var/www/html/data # data for nextcloud, like uploaded files
     env_file: .nextcloud-env
-    ports:
-      - 8080:80
+    expose:
+      - "80"
     depends_on:
       - mariadb
+    restart: unless-stopped
+
+  waf:
+    # LTS tag avoids the rolling "nginx" tag, which OWASP does not recommend
+    # for production deployments.
+    image: owasp/modsecurity-crs:4.25.0-nginx-lts
+    environment:
+      BACKEND: http://nextcloud:80
+      SERVER_NAME: localhost
+      PORT: "8080"
+
+      # Enable OWASP CRS in blocking mode at its least aggressive level.
+      MODSEC_RULE_ENGINE: "On"
+      PARANOIA: "1"
+      BLOCKING_PARANOIA: "1"
+      ANOMALY_INBOUND: "5"
+      ANOMALY_OUTBOUND: "4"
+
+      # Nextcloud requires WebDAV/CalDAV methods beyond the CRS defaults.
+      ALLOWED_METHODS: "GET HEAD POST PUT PATCH DELETE OPTIONS PROPFIND PROPPATCH MKCOL MKCALENDAR COPY MOVE LOCK UNLOCK REPORT SEARCH ACL"
+
+      # Match PHP_UPLOAD_LIMIT=512M in .nextcloud-env.example.
+      MODSEC_REQ_BODY_LIMIT: "536870912"
+
+      # Preserve the protocol supplied by the host NGINX proxy. The doubled
+      # dollar sign escapes Compose interpolation and leaves an NGINX variable.
+      NGINX_X_FORWARDED_PROTO: "$$http_x_forwarded_proto"
+
+      # Trust the Docker bridge as the immediate proxy and recover the original
+      # client address from the host NGINX X-Forwarded-For header.
+      REAL_IP_HEADER: X-Forwarded-For
+      SET_REAL_IP_FROM: 172.16.0.0/12
+    volumes:
+      - ./REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf:/etc/modsecurity.d/owasp-crs/rules/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf:ro
+      - ./crs-plugins:/opt/owasp-crs/plugins:ro
+      - ./nginx/proxy_backend.conf.template:/etc/nginx/templates/includes/proxy_backend.conf.template:ro
+    ports:
+      # Keep the existing host NGINX upstream address/port unchanged.
+      - "8080:8080"
+    depends_on:
+      - nextcloud
     restart: unless-stopped
   
   mariadb:
